@@ -1,0 +1,74 @@
+name: terraform-plan
+
+on:
+  pull_request:
+    paths: ["**.tf", ".github/workflows/terraform.yml"]
+  workflow_dispatch: {} # run a plan on demand, no PR needed (you asked for this)
+
+permissions:
+  contents: read
+  id-token: write      # GitHub mints a short-lived OIDC token for this run
+  pull-requests: write # to post the plan back as a PR comment
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+
+      # ── OIDC auth to OCI (no stored keys) ──────────────────────────────
+      # This run gets a signed OIDC token (because id-token: write). An OCI
+      # Identity Domain, configured ONCE to trust GitHub's issuer
+      # (https://token.actions.githubusercontent.com) and scoped to THIS
+      # repo + branch, exchanges that token for a short-lived OCI session via
+      # token-exchange (urn:ietf:params:oauth:grant-type:token-exchange).
+      # No OCI API key is ever stored in GitHub.
+      # Fallback until the OIDC trust is set up: store a least-privilege CI
+      # user's key as repo secrets (OCI_CLI_USER/TENANCY/FINGERPRINT/KEY_CONTENT/REGION).
+      # - name: Configure OCI via OIDC
+      #   run: ./.github/scripts/oci-oidc-login.sh
+
+      - name: Format & validate
+        run: |
+          terraform fmt -check -recursive
+          terraform init -backend=false
+          terraform validate
+
+      - name: Plan
+        run: terraform plan -no-color -input=false -out=tfplan | tee plan.txt
+
+      - name: Upload plan artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tfplan
+          path: tfplan
+
+      - name: Comment plan on the PR
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const plan = fs.readFileSync('plan.txt', 'utf8').slice(0, 60000);
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body: '### Terraform plan\n```\n' + plan + '\n```'
+            });
+
+  # Apply runs only on merge to main, gated by a protected Environment
+  # (manual approval). Kept here as the second half of the GitOps-for-infra loop.
+  apply:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    environment: production # add required reviewers in GitHub repo settings
+    permissions: { contents: read, id-token: write }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+      - name: Apply
+        run: |
+          terraform init
+          terraform apply -auto-approve -input=false

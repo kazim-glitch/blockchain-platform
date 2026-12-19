@@ -1,0 +1,16 @@
+# Copy to terraform.tfvars and fill in. terraform.tfvars is gitignored.
+# None of these are secrets — your API private key lives only in ~/.oci/config.
+
+oci_profile             = "DEFAULT"
+region                  = "me-abudhabi-1"
+tenancy_ocid            = "ocid1.tenancy.oc1..aaaaaaaa..."
+parent_compartment_ocid = "ocid1.tenancy.oc1..aaaaaaaa..." # tenancy root for a top-level compartment
+compartment_name        = "blockchain-infralab"
+
+budget_alert_email = "you@example.com"
+
+kubernetes_version = "v1.37.1" # verify offered in your region
+node_ocpus         = 2
+node_memory_gbs    = 12
+
+ssh_public_key_path = "~/.ssh/id_ed25519.pub"

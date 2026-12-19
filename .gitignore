@@ -1,0 +1,21 @@
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+crash.log
+crash.*.log
+tfplan
+plan.txt
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+.terraformrc
+terraform.rc
+
+# Secrets / local vars (keep the example only)
+*.tfvars
+!*.tfvars.example
+
+# Keep the provider lock file committed (best practice) — do NOT ignore:
+# .terraform.lock.hcl
