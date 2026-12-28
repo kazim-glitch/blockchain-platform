@@ -32,17 +32,6 @@ variable "compartment_name" {
   default     = "blockchain-infralab"
 }
 
-variable "budget_amount" {
-  description = "Monthly budget in tenancy currency; the alert fires at 100%. OCI Budgets has no native weekly reset, so $300/month approximates a $70/week cap (70 x ~4.33 weeks)."
-  type        = number
-  default     = 300
-}
-
-variable "budget_alert_email" {
-  description = "Comma-separated email(s) notified on the budget alert."
-  type        = string
-}
-
 variable "kubernetes_version" {
   description = "OKE Kubernetes version. Verify it is offered in your region: oci ce cluster-options get --cluster-option-id all"
   type        = string

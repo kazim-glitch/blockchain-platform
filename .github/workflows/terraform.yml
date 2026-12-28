@@ -14,7 +14,7 @@ jobs:
   plan:
     runs-on: ubuntu-latest
     # Terraform variable values the runner needs. Non-secret identifiers come
-    # from repo *variables*; the tenancy OCID and the budget email are secrets.
+    # from repo *variables*; the tenancy OCID is a secret.
     # (terraform.tfvars is gitignored, so none of these reach the runner via file.)
     env:
       TF_VAR_oci_auth: "SecurityToken"
@@ -23,7 +23,6 @@ jobs:
       TF_VAR_identity_domain_ocid: ${{ vars.OCI_IDENTITY_DOMAIN_OCID }}
       TF_VAR_github_oidc_client_id: ${{ vars.OCI_GITHUB_OIDC_CLIENT_ID }}
       TF_VAR_github_service_user_ocid: ${{ vars.OCI_GITHUB_SERVICE_USER_OCID }}
-      TF_VAR_budget_alert_email: ${{ secrets.OCI_BUDGET_ALERT_EMAIL }}
     steps:
       - uses: actions/checkout@v4
       - uses: hashicorp/setup-terraform@v3
@@ -108,7 +107,6 @@ jobs:
       TF_VAR_identity_domain_ocid: ${{ vars.OCI_IDENTITY_DOMAIN_OCID }}
       TF_VAR_github_oidc_client_id: ${{ vars.OCI_GITHUB_OIDC_CLIENT_ID }}
       TF_VAR_github_service_user_ocid: ${{ vars.OCI_GITHUB_SERVICE_USER_OCID }}
-      TF_VAR_budget_alert_email: ${{ secrets.OCI_BUDGET_ALERT_EMAIL }}
     steps:
       - uses: actions/checkout@v4
       - uses: hashicorp/setup-terraform@v3
