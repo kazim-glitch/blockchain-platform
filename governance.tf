@@ -23,8 +23,10 @@ resource "oci_limits_quota" "free_tier_guardrail" {
   statements = [
     "Set compute-core quota /standard-a1-core-count/ to 4 in compartment ${oci_identity_compartment.infralab.name}",
     "Zero compute-core quota /standard-e2-core-count/ in compartment ${oci_identity_compartment.infralab.name}",
-    "Zero compute-core quota /standard-e3-core-count/ in compartment ${oci_identity_compartment.infralab.name}",
-    "Zero compute-core quota /standard-e4-core-count/ in compartment ${oci_identity_compartment.infralab.name}",
+    "Zero compute-core quota /standard-e3-core-count-reservable/ in compartment ${oci_identity_compartment.infralab.name}",
+    # E4 capped (not zeroed) — in use as a paid fallback for A1 capacity
+    # exhaustion, billed against trial credits. Cap kept small on purpose.
+    "Set compute-core quota /standard-e4-core-count/ to 4 in compartment ${oci_identity_compartment.infralab.name}",
     "Zero compute-core quota /standard3-core-count/ in compartment ${oci_identity_compartment.infralab.name}",
   ]
 }

@@ -4,6 +4,12 @@ variable "oci_profile" {
   default     = "DEFAULT"
 }
 
+variable "oci_auth" {
+  description = "OCI provider auth method. 'ApiKey' locally (your ~/.oci key); 'SecurityToken' in CI after the OIDC token exchange writes a UPST profile."
+  type        = string
+  default     = "ApiKey"
+}
+
 variable "region" {
   description = "OCI home region identifier."
   type        = string
@@ -27,9 +33,9 @@ variable "compartment_name" {
 }
 
 variable "budget_amount" {
-  description = "Monthly budget in tenancy currency; the alert fires at 100%."
+  description = "Monthly budget in tenancy currency; the alert fires at 100%. OCI Budgets has no native weekly reset, so $300/month approximates a $70/week cap (70 x ~4.33 weeks)."
   type        = number
-  default     = 1
+  default     = 300
 }
 
 variable "budget_alert_email" {
@@ -43,14 +49,20 @@ variable "kubernetes_version" {
   default     = "v1.37.1"
 }
 
+variable "node_shape" {
+  description = "Worker shape. VM.Standard.A1.Flex = Always Free (ARM, capacity-constrained). VM.Standard.E4.Flex = paid x86 (billed against trial credits / pay-as-you-go)."
+  type        = string
+  default     = "VM.Standard.A1.Flex"
+}
+
 variable "node_ocpus" {
-  description = "A1 OCPUs for the single worker (Always Free total is 4)."
+  description = "OCPUs for the single worker."
   type        = number
   default     = 2
 }
 
 variable "node_memory_gbs" {
-  description = "A1 memory (GB) for the single worker (Always Free total is 24)."
+  description = "Memory (GB) for the single worker."
   type        = number
   default     = 12
 }
@@ -71,4 +83,31 @@ variable "ssh_public_key_path" {
   description = "Path to your SSH PUBLIC key for worker break-glass access (public key only — never the private key)."
   type        = string
   default     = "~/.ssh/id_ed25519.pub"
+}
+
+variable "identity_domain_ocid" {
+  description = "OCID of the OCI Identity Domain (the 'Default' domain) that holds the GitHub OIDC trust."
+  type        = string
+}
+
+variable "github_org" {
+  description = "GitHub org/user that owns the repo allowed to use the OIDC trust."
+  type        = string
+  default     = "kazim-glitch"
+}
+
+variable "github_repo_name" {
+  description = "GitHub repo name allowed to use the OIDC trust (scoped to its main branch)."
+  type        = string
+  default     = "blockchain-platform"
+}
+
+variable "github_oidc_client_id" {
+  description = "Client ID of the Confidential Application created manually in the Identity Domain for GitHub OIDC."
+  type        = string
+}
+
+variable "github_service_user_ocid" {
+  description = "OCID of the OCI Service User that GitHub workflows impersonate via the OIDC trust. MUST be a service user (serviceUser=true, non-interactive)."
+  type        = string
 }

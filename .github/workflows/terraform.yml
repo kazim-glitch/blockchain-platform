@@ -13,21 +13,48 @@ permissions:
 jobs:
   plan:
     runs-on: ubuntu-latest
+    # Terraform variable values the runner needs. Non-secret identifiers come
+    # from repo *variables*; the tenancy OCID and the budget email are secrets.
+    # (terraform.tfvars is gitignored, so none of these reach the runner via file.)
+    env:
+      TF_VAR_oci_auth: "SecurityToken"
+      TF_VAR_tenancy_ocid: ${{ secrets.OCI_TENANCY_OCID }}
+      TF_VAR_parent_compartment_ocid: ${{ secrets.OCI_TENANCY_OCID }}
+      TF_VAR_identity_domain_ocid: ${{ vars.OCI_IDENTITY_DOMAIN_OCID }}
+      TF_VAR_github_oidc_client_id: ${{ vars.OCI_GITHUB_OIDC_CLIENT_ID }}
+      TF_VAR_github_service_user_ocid: ${{ vars.OCI_GITHUB_SERVICE_USER_OCID }}
+      TF_VAR_budget_alert_email: ${{ secrets.OCI_BUDGET_ALERT_EMAIL }}
     steps:
       - uses: actions/checkout@v4
       - uses: hashicorp/setup-terraform@v3
 
+      # compute.tf reads the worker SSH public key from a file path; the runner
+      # has no such file, so materialise it from the (non-secret) public key var.
+      - name: Write SSH public key
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "${{ vars.OCI_SSH_PUBLIC_KEY }}" > ~/.ssh/id_ed25519.pub
+
       # ── OIDC auth to OCI (no stored keys) ──────────────────────────────
-      # This run gets a signed OIDC token (because id-token: write). An OCI
-      # Identity Domain, configured ONCE to trust GitHub's issuer
-      # (https://token.actions.githubusercontent.com) and scoped to THIS
-      # repo + branch, exchanges that token for a short-lived OCI session via
-      # token-exchange (urn:ietf:params:oauth:grant-type:token-exchange).
-      # No OCI API key is ever stored in GitHub.
-      # Fallback until the OIDC trust is set up: store a least-privilege CI
-      # user's key as repo secrets (OCI_CLI_USER/TENANCY/FINGERPRINT/KEY_CONTENT/REGION).
-      # - name: Configure OCI via OIDC
-      #   run: ./.github/scripts/oci-oidc-login.sh
+      # GitHub mints a signed OIDC JWT for this run (id-token: write). The
+      # oci-token-exchange-action exchanges it at the Identity Domain's
+      # /oauth2/v1/token endpoint for a short-lived UPST, and writes a
+      # security_token OCI profile the Terraform provider then uses. The
+      # Identity Propagation Trust (oidc_trust.tf) maps THIS repo's main
+      # branch to the github-terraform service user by impersonation.
+      #
+      # SECURITY NOTE: gtrevorrow/oci-token-exchange-action is a community
+      # action (authored by the Oracle A-Team engineer behind the guide),
+      # not published by Oracle. It handles auth, so pin it to a full commit
+      # SHA (replace @v1 below) after reviewing the release you trust, rather
+      # than a moving tag.
+      - name: Configure OCI via OIDC
+        uses: gtrevorrow/oci-token-exchange-action@v1
+        with:
+          oidc_client_identifier: ${{ secrets.OCI_OIDC_CLIENT_IDENTIFIER }} # "clientId:clientSecret"
+          domain_base_url: ${{ secrets.OCI_DOMAIN_URL }}
+          oci_tenancy: ${{ secrets.OCI_TENANCY_OCID }}
+          oci_region: ${{ secrets.OCI_REGION }}
 
       - name: Format & validate
         run: |
@@ -35,8 +62,14 @@ jobs:
           terraform init -backend=false
           terraform validate
 
+      # CI uses the UPST (SecurityToken) written by the OIDC step, for both the
+      # provider (TF_VAR_oci_auth, set at job level) and the native oci backend.
+      # -lock=false: the CI service user has read-only IAM perms, so it can read
+      # remote state for a plan but cannot write the state lock object.
       - name: Plan
-        run: terraform plan -no-color -input=false -out=tfplan | tee plan.txt
+        run: |
+          terraform init -input=false -backend-config="auth=SecurityToken"
+          terraform plan -no-color -input=false -lock=false -out=tfplan | tee plan.txt
 
       - name: Upload plan artifact
         uses: actions/upload-artifact@v4
@@ -65,10 +98,32 @@ jobs:
     runs-on: ubuntu-latest
     environment: production # add required reviewers in GitHub repo settings
     permissions: { contents: read, id-token: write }
+    # NOTE: to actually apply, the CI service user's group needs WRITE perms
+    # (currently the policy is read-only, enough for plan). Broaden the OCI
+    # policy for github-terraform-ci before relying on this apply job.
+    env:
+      TF_VAR_oci_auth: "SecurityToken"
+      TF_VAR_tenancy_ocid: ${{ secrets.OCI_TENANCY_OCID }}
+      TF_VAR_parent_compartment_ocid: ${{ secrets.OCI_TENANCY_OCID }}
+      TF_VAR_identity_domain_ocid: ${{ vars.OCI_IDENTITY_DOMAIN_OCID }}
+      TF_VAR_github_oidc_client_id: ${{ vars.OCI_GITHUB_OIDC_CLIENT_ID }}
+      TF_VAR_github_service_user_ocid: ${{ vars.OCI_GITHUB_SERVICE_USER_OCID }}
+      TF_VAR_budget_alert_email: ${{ secrets.OCI_BUDGET_ALERT_EMAIL }}
     steps:
       - uses: actions/checkout@v4
       - uses: hashicorp/setup-terraform@v3
+      - name: Write SSH public key
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "${{ vars.OCI_SSH_PUBLIC_KEY }}" > ~/.ssh/id_ed25519.pub
+      - name: Configure OCI via OIDC
+        uses: gtrevorrow/oci-token-exchange-action@v1 # pin to a commit SHA
+        with:
+          oidc_client_identifier: ${{ secrets.OCI_OIDC_CLIENT_IDENTIFIER }}
+          domain_base_url: ${{ secrets.OCI_DOMAIN_URL }}
+          oci_tenancy: ${{ secrets.OCI_TENANCY_OCID }}
+          oci_region: ${{ secrets.OCI_REGION }}
       - name: Apply
         run: |
-          terraform init
+          terraform init -input=false -backend-config="auth=SecurityToken"
           terraform apply -auto-approve -input=false
