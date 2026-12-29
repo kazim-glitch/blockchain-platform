@@ -4,6 +4,12 @@ variable "oci_profile" {
   default     = "DEFAULT"
 }
 
+variable "oci_auth" {
+  description = "OCI provider auth method. 'ApiKey' locally (your ~/.oci key); 'SecurityToken' in CI after the OIDC token exchange writes a UPST profile."
+  type        = string
+  default     = "ApiKey"
+}
+
 variable "region" {
   description = "OCI home region identifier."
   type        = string
@@ -26,33 +32,28 @@ variable "compartment_name" {
   default     = "blockchain-infralab"
 }
 
-variable "budget_amount" {
-  description = "Monthly budget in tenancy currency; the alert fires at 100%."
-  type        = number
-  default     = 1
-}
-
-variable "budget_alert_email" {
-  description = "Comma-separated email(s) notified on the budget alert."
-  type        = string
-}
-
 variable "kubernetes_version" {
   description = "OKE Kubernetes version. Verify it is offered in your region: oci ce cluster-options get --cluster-option-id all"
   type        = string
   default     = "v1.37.1"
 }
 
+variable "node_shape" {
+  description = "Worker shape. VM.Standard.A1.Flex = Always Free (ARM, capacity-constrained). VM.Standard.E4.Flex = paid x86 (billed against trial credits / pay-as-you-go)."
+  type        = string
+  default     = "VM.Standard.E4.Flex" # as-built; A1 was out of capacity in me-abudhabi-1
+}
+
 variable "node_ocpus" {
-  description = "A1 OCPUs for the single worker (Always Free total is 4)."
+  description = "OCPUs for the single worker."
   type        = number
-  default     = 2
+  default     = 4
 }
 
 variable "node_memory_gbs" {
-  description = "A1 memory (GB) for the single worker (Always Free total is 24)."
+  description = "Memory (GB) for the single worker."
   type        = number
-  default     = 12
+  default     = 24
 }
 
 variable "node_image_ocid" {

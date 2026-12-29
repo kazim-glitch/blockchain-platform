@@ -138,7 +138,12 @@ resource "oci_core_network_security_group_security_rule" "nodes_ssh_from_bastion
   source                    = local.public_cidr
   source_type               = "CIDR_BLOCK"
   description               = "SSH only from the Bastion subnet (break-glass)"
-  tcp_options { destination_port_range { min = 22, max = 22 } }
+  tcp_options {
+    destination_port_range {
+      min = 22
+      max = 22
+    }
+  }
 }
 
 resource "oci_core_network_security_group_security_rule" "nodes_egress" {

@@ -2,7 +2,7 @@ name: terraform-plan
 
 on:
   pull_request:
-    paths: ["**.tf", ".github/workflows/terraform.yml"]
+    paths: ["terraform/**", ".github/workflows/terraform.yml"]
   workflow_dispatch: {} # run a plan on demand, no PR needed (you asked for this)
 
 permissions:
@@ -13,21 +13,47 @@ permissions:
 jobs:
   plan:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: terraform
+    # Terraform variable values the runner needs. Non-secret identifiers come
+    # from repo *variables*; the tenancy OCID is a secret.
+    # (terraform.tfvars is gitignored, so none of these reach the runner via file.)
+    env:
+      TF_VAR_oci_auth: "SecurityToken"
+      TF_VAR_tenancy_ocid: ${{ secrets.OCI_TENANCY_OCID }}
+      TF_VAR_parent_compartment_ocid: ${{ secrets.OCI_TENANCY_OCID }}
     steps:
       - uses: actions/checkout@v4
       - uses: hashicorp/setup-terraform@v3
 
+      # compute.tf reads the worker SSH public key from a file path; the runner
+      # has no such file, so materialise it from the (non-secret) public key var.
+      - name: Write SSH public key
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "${{ vars.OCI_SSH_PUBLIC_KEY }}" > ~/.ssh/id_ed25519.pub
+
       # ── OIDC auth to OCI (no stored keys) ──────────────────────────────
-      # This run gets a signed OIDC token (because id-token: write). An OCI
-      # Identity Domain, configured ONCE to trust GitHub's issuer
-      # (https://token.actions.githubusercontent.com) and scoped to THIS
-      # repo + branch, exchanges that token for a short-lived OCI session via
-      # token-exchange (urn:ietf:params:oauth:grant-type:token-exchange).
-      # No OCI API key is ever stored in GitHub.
-      # Fallback until the OIDC trust is set up: store a least-privilege CI
-      # user's key as repo secrets (OCI_CLI_USER/TENANCY/FINGERPRINT/KEY_CONTENT/REGION).
-      # - name: Configure OCI via OIDC
-      #   run: ./.github/scripts/oci-oidc-login.sh
+      # GitHub mints a signed OIDC JWT for this run (id-token: write). The
+      # oci-token-exchange-action exchanges it at the Identity Domain's
+      # /oauth2/v1/token endpoint for a short-lived UPST, and writes a
+      # security_token OCI profile the Terraform provider then uses. The
+      # Identity Propagation Trust (created by bootstrap/oidc-trust.sh, admin-run)
+      # maps this repo's tokens to the github-terraform-svc service user.
+      #
+      # SECURITY NOTE: gtrevorrow/oci-token-exchange-action is a community
+      # action (authored by the Oracle A-Team engineer behind the guide),
+      # not published by Oracle. It handles auth, so pin it to a full commit
+      # SHA (replace @v1 below) after reviewing the release you trust, rather
+      # than a moving tag.
+      - name: Configure OCI via OIDC
+        uses: gtrevorrow/oci-token-exchange-action@v1
+        with:
+          oidc_client_identifier: ${{ secrets.OCI_OIDC_CLIENT_IDENTIFIER }} # "clientId:clientSecret"
+          domain_base_url: ${{ secrets.OCI_DOMAIN_URL }}
+          oci_tenancy: ${{ secrets.OCI_TENANCY_OCID }}
+          oci_region: ${{ secrets.OCI_REGION }}
 
       - name: Format & validate
         run: |
@@ -35,40 +61,130 @@ jobs:
           terraform init -backend=false
           terraform validate
 
+      # CI uses the UPST (SecurityToken) written by the OIDC step, for both the
+      # provider (TF_VAR_oci_auth, set at job level) and the native oci backend.
+      # -lock=false: the CI service user has read-only IAM perms, so it can read
+      # remote state for a plan but cannot write the state lock object.
       - name: Plan
-        run: terraform plan -no-color -input=false -out=tfplan | tee plan.txt
+        id: plan
+        continue-on-error: true # the comment step reports failures; the last step fails the job
+        run: |
+          terraform init -input=false -backend-config="auth=SecurityToken"
+          set +e
+          terraform plan -no-color -input=false -lock=false -out=tfplan > plan.log 2>&1
+          rc=$?
+          set -e
+          # Public repo, public logs: print the plan with email addresses masked
+          # (OCI tags every resource with CreatedBy = <creator's email>).
+          sed -E 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/***/g' plan.log
+          [ "$rc" -eq 0 ] || exit "$rc"
+          terraform show -no-color tfplan > plan.txt
+          terraform show -json tfplan > plan.json
 
-      - name: Upload plan artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: tfplan
-          path: tfplan
-
+      # One readable plan comment per PR, updated in place on each push.
+      # Secret values are masked here: GitHub hides secrets in run logs, but not
+      # in comment bodies a workflow posts.
       - name: Comment plan on the PR
-        if: github.event_name == 'pull_request'
+        if: always() && github.event_name == 'pull_request'
         uses: actions/github-script@v7
+        env:
+          PLAN_OUTCOME: ${{ steps.plan.outcome }}
+          MASK_TENANCY: ${{ secrets.OCI_TENANCY_OCID }}
+          MASK_DOMAIN: ${{ secrets.OCI_DOMAIN_URL }}
         with:
           script: |
             const fs = require('fs');
-            const plan = fs.readFileSync('plan.txt', 'utf8').slice(0, 60000);
-            await github.rest.issues.createComment({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: context.issue.number,
-              body: '### Terraform plan\n```\n' + plan + '\n```'
+            const marker = '<!-- terraform-plan-comment -->';
+            const masks = [process.env.MASK_TENANCY, process.env.MASK_DOMAIN].filter(Boolean);
+            const emailRe = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+            const mask = (s) => masks.reduce((acc, m) => acc.split(m).join('***'), s).replace(emailRe, '***');
+            const read = (f) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '');
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const sha = context.payload.pull_request.head.sha.slice(0, 7);
+            let body;
+            if (process.env.PLAN_OUTCOME !== 'success') {
+              const log = mask(read('terraform/plan.log')).split('\n').slice(-60).join('\n').trim();
+              const detail = log
+                ? `<details open><summary>Last lines of output</summary>\n\n\`\`\`\n${log}\n\`\`\`\n</details>`
+                : '_The plan did not run because an earlier step failed. Open the workflow run for details._';
+              body = `${marker}\n### ❌ Terraform plan failed\n\n${detail}`;
+            } else {
+              const plan = JSON.parse(read('terraform/plan.json'));
+              const label = { create: '➕ create', update: '🔄 update', delete: '🗑️ destroy', replace: '♻️ replace' };
+              const counts = { create: 0, update: 0, delete: 0, replace: 0 };
+              const rows = [];
+              for (const rc of plan.resource_changes || []) {
+                const a = rc.change.actions;
+                let kind = null;
+                if (a.includes('create') && a.includes('delete')) kind = 'replace';
+                else if (a.includes('create')) kind = 'create';
+                else if (a.includes('update')) kind = 'update';
+                else if (a.includes('delete')) kind = 'delete';
+                if (!kind) continue;
+                counts[kind]++;
+                rows.push(`| ${label[kind]} | \`${rc.address}\` |`);
+              }
+              const summary =
+                `**${counts.create} to add · ${counts.update} to change · ${counts.delete} to destroy` +
+                (counts.replace ? ` · ${counts.replace} to replace` : '') + '**';
+              const table = rows.length
+                ? `| Action | Resource |\n|---|---|\n${rows.join('\n')}`
+                : '_No changes. Infrastructure matches the configuration._';
+              // Move +/- to column 0 so GitHub's diff highlighting colours them.
+              const diff = mask(read('terraform/plan.txt')).replace(/^(\s+)([-+~])/gm, '$2$1').slice(0, 55000);
+              const icon = counts.delete || counts.replace ? '⚠️' : '✅';
+              body =
+                `${marker}\n### ${icon} Terraform plan\n\n${summary}\n\n${table}\n\n` +
+                `<details><summary>Full plan</summary>\n\n\`\`\`diff\n${diff}\n\`\`\`\n</details>`;
+            }
+            body += `\n\n<sub>Commit \`${sha}\` · [workflow run](${runUrl})</sub>`;
+            const { owner, repo } = context.repo;
+            const { data: comments } = await github.rest.issues.listComments({
+              owner, repo, issue_number: context.issue.number, per_page: 100,
             });
+            const existing = comments.find((c) => c.user.type === 'Bot' && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
+            } else {
+              await github.rest.issues.createComment({ owner, repo, issue_number: context.issue.number, body });
+            }
+
+      - name: Fail the job if the plan failed
+        if: steps.plan.outcome != 'success'
+        run: exit 1
 
   # Apply runs only on merge to main, gated by a protected Environment
   # (manual approval). Kept here as the second half of the GitOps-for-infra loop.
   apply:
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: terraform
     environment: production # add required reviewers in GitHub repo settings
     permissions: { contents: read, id-token: write }
+    # NOTE: to actually apply, the CI service user's group needs WRITE perms
+    # (currently the policy is read-only, enough for plan). Broaden the OCI
+    # policy for github-terraform-ci before relying on this apply job.
+    env:
+      TF_VAR_oci_auth: "SecurityToken"
+      TF_VAR_tenancy_ocid: ${{ secrets.OCI_TENANCY_OCID }}
+      TF_VAR_parent_compartment_ocid: ${{ secrets.OCI_TENANCY_OCID }}
     steps:
       - uses: actions/checkout@v4
       - uses: hashicorp/setup-terraform@v3
+      - name: Write SSH public key
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "${{ vars.OCI_SSH_PUBLIC_KEY }}" > ~/.ssh/id_ed25519.pub
+      - name: Configure OCI via OIDC
+        uses: gtrevorrow/oci-token-exchange-action@v1 # pin to a commit SHA
+        with:
+          oidc_client_identifier: ${{ secrets.OCI_OIDC_CLIENT_IDENTIFIER }}
+          domain_base_url: ${{ secrets.OCI_DOMAIN_URL }}
+          oci_tenancy: ${{ secrets.OCI_TENANCY_OCID }}
+          oci_region: ${{ secrets.OCI_REGION }}
       - name: Apply
         run: |
-          terraform init
+          terraform init -input=false -backend-config="auth=SecurityToken"
           terraform apply -auto-approve -input=false

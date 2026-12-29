@@ -13,13 +13,19 @@ data "oci_containerengine_node_pool_option" "oke" {
 }
 
 locals {
-  oke_arm_image = try([
+  is_arm_shape = can(regex("A1", var.node_shape))
+
+  # OKE image names have NO architecture marker for x86 (just
+  # "Oracle-Linux-9.8-..."); aarch64 and GPU variants are explicitly tagged.
+  # So x86 = NOT aarch64 AND NOT GPU, rather than matching a positive string.
+  oke_auto_image = try([
     for s in data.oci_containerengine_node_pool_option.oke.sources :
     s.image_id
-    if can(regex("aarch64", s.source_name)) && can(regex(replace(var.kubernetes_version, "v", ""), s.source_name))
+    if can(regex(replace(var.kubernetes_version, "v", ""), s.source_name))
+    && (local.is_arm_shape ? can(regex("aarch64", s.source_name)) : (!can(regex("aarch64", s.source_name)) && !can(regex("GPU", s.source_name))))
   ][0], null)
 
-  worker_image = var.node_image_ocid != "" ? var.node_image_ocid : local.oke_arm_image
+  worker_image = var.node_image_ocid != "" ? var.node_image_ocid : local.oke_auto_image
 }
 
 resource "oci_containerengine_cluster" "oke" {
@@ -53,9 +59,9 @@ resource "oci_containerengine_cluster" "oke" {
 resource "oci_containerengine_node_pool" "workers" {
   cluster_id         = oci_containerengine_cluster.oke.id
   compartment_id     = oci_identity_compartment.infralab.id
-  name               = "infralab-np-arm"
+  name               = "infralab-np"
   kubernetes_version = var.kubernetes_version
-  node_shape         = "VM.Standard.A1.Flex"
+  node_shape         = var.node_shape
 
   node_shape_config {
     ocpus         = var.node_ocpus
@@ -85,4 +91,10 @@ resource "oci_containerengine_node_pool" "workers" {
   }
 
   ssh_public_key = file(pathexpand(var.ssh_public_key_path))
+
+  # The pool is scaled to 0 in the console when idle (saves trial credit), so
+  # don't let Terraform fight that — size below is only the creation-time value.
+  lifecycle {
+    ignore_changes = [node_config_details[0].size]
+  }
 }

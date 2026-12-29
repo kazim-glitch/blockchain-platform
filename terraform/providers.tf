@@ -2,6 +2,7 @@
 # var.oci_profile). Your API private key never leaves your machine and is
 # never referenced in this repo. Set it up once with:  oci setup config
 provider "oci" {
+  auth                = var.oci_auth # ApiKey locally; SecurityToken in CI (UPST from OIDC)
   config_file_profile = var.oci_profile
   region              = var.region
 }
