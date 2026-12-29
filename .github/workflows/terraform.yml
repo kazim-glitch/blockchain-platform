@@ -63,30 +63,92 @@ jobs:
       # -lock=false: the CI service user has read-only IAM perms, so it can read
       # remote state for a plan but cannot write the state lock object.
       - name: Plan
+        id: plan
+        continue-on-error: true # the comment step reports failures; the last step fails the job
         run: |
-          set -o pipefail
           terraform init -input=false -backend-config="auth=SecurityToken"
-          terraform plan -no-color -input=false -lock=false -out=tfplan | tee plan.txt
+          set +e
+          terraform plan -no-color -input=false -lock=false -out=tfplan > plan.log 2>&1
+          rc=$?
+          set -e
+          # Public repo, public logs: print the plan with email addresses masked
+          # (OCI tags every resource with CreatedBy = <creator's email>).
+          sed -E 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/***/g' plan.log
+          [ "$rc" -eq 0 ] || exit "$rc"
+          terraform show -no-color tfplan > plan.txt
+          terraform show -json tfplan > plan.json
 
-      - name: Upload plan artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: tfplan
-          path: tfplan
-
+      # One readable plan comment per PR, updated in place on each push.
+      # Secret values are masked here: GitHub hides secrets in run logs, but not
+      # in comment bodies a workflow posts.
       - name: Comment plan on the PR
-        if: github.event_name == 'pull_request'
+        if: always() && github.event_name == 'pull_request'
         uses: actions/github-script@v7
+        env:
+          PLAN_OUTCOME: ${{ steps.plan.outcome }}
+          MASK_TENANCY: ${{ secrets.OCI_TENANCY_OCID }}
+          MASK_DOMAIN: ${{ secrets.OCI_DOMAIN_URL }}
         with:
           script: |
             const fs = require('fs');
-            const plan = fs.readFileSync('plan.txt', 'utf8').slice(0, 60000);
-            await github.rest.issues.createComment({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: context.issue.number,
-              body: '### Terraform plan\n```\n' + plan + '\n```'
+            const marker = '<!-- terraform-plan-comment -->';
+            const masks = [process.env.MASK_TENANCY, process.env.MASK_DOMAIN].filter(Boolean);
+            const emailRe = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+            const mask = (s) => masks.reduce((acc, m) => acc.split(m).join('***'), s).replace(emailRe, '***');
+            const read = (f) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '');
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const sha = context.payload.pull_request.head.sha.slice(0, 7);
+            let body;
+            if (process.env.PLAN_OUTCOME !== 'success') {
+              const log = mask(read('plan.log')).split('\n').slice(-60).join('\n').trim();
+              const detail = log
+                ? `<details open><summary>Last lines of output</summary>\n\n\`\`\`\n${log}\n\`\`\`\n</details>`
+                : '_The plan did not run because an earlier step failed. Open the workflow run for details._';
+              body = `${marker}\n### ❌ Terraform plan failed\n\n${detail}`;
+            } else {
+              const plan = JSON.parse(read('plan.json'));
+              const label = { create: '➕ create', update: '🔄 update', delete: '🗑️ destroy', replace: '♻️ replace' };
+              const counts = { create: 0, update: 0, delete: 0, replace: 0 };
+              const rows = [];
+              for (const rc of plan.resource_changes || []) {
+                const a = rc.change.actions;
+                let kind = null;
+                if (a.includes('create') && a.includes('delete')) kind = 'replace';
+                else if (a.includes('create')) kind = 'create';
+                else if (a.includes('update')) kind = 'update';
+                else if (a.includes('delete')) kind = 'delete';
+                if (!kind) continue;
+                counts[kind]++;
+                rows.push(`| ${label[kind]} | \`${rc.address}\` |`);
+              }
+              const summary =
+                `**${counts.create} to add · ${counts.update} to change · ${counts.delete} to destroy` +
+                (counts.replace ? ` · ${counts.replace} to replace` : '') + '**';
+              const table = rows.length
+                ? `| Action | Resource |\n|---|---|\n${rows.join('\n')}`
+                : '_No changes. Infrastructure matches the configuration._';
+              // Move +/- to column 0 so GitHub's diff highlighting colours them.
+              const diff = mask(read('plan.txt')).replace(/^(\s+)([-+~])/gm, '$2$1').slice(0, 55000);
+              const icon = counts.delete || counts.replace ? '⚠️' : '✅';
+              body =
+                `${marker}\n### ${icon} Terraform plan\n\n${summary}\n\n${table}\n\n` +
+                `<details><summary>Full plan</summary>\n\n\`\`\`diff\n${diff}\n\`\`\`\n</details>`;
+            }
+            body += `\n\n<sub>Commit \`${sha}\` · [workflow run](${runUrl})</sub>`;
+            const { owner, repo } = context.repo;
+            const { data: comments } = await github.rest.issues.listComments({
+              owner, repo, issue_number: context.issue.number, per_page: 100,
             });
+            const existing = comments.find((c) => c.user.type === 'Bot' && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
+            } else {
+              await github.rest.issues.createComment({ owner, repo, issue_number: context.issue.number, body });
+            }
+
+      - name: Fail the job if the plan failed
+        if: steps.plan.outcome != 'success'
+        run: exit 1
 
   # Apply runs only on merge to main, gated by a protected Environment
   # (manual approval). Kept here as the second half of the GitOps-for-infra loop.
