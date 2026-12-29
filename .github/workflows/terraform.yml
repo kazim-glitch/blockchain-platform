@@ -20,9 +20,6 @@ jobs:
       TF_VAR_oci_auth: "SecurityToken"
       TF_VAR_tenancy_ocid: ${{ secrets.OCI_TENANCY_OCID }}
       TF_VAR_parent_compartment_ocid: ${{ secrets.OCI_TENANCY_OCID }}
-      TF_VAR_identity_domain_ocid: ${{ secrets.OCI_IDENTITY_DOMAIN_OCID }}
-      TF_VAR_github_oidc_client_id: ${{ secrets.OCI_GITHUB_OIDC_CLIENT_ID }}
-      TF_VAR_github_service_user_ocid: ${{ secrets.OCI_GITHUB_SERVICE_USER_OCID }}
     steps:
       - uses: actions/checkout@v4
       - uses: hashicorp/setup-terraform@v3
@@ -39,8 +36,8 @@ jobs:
       # oci-token-exchange-action exchanges it at the Identity Domain's
       # /oauth2/v1/token endpoint for a short-lived UPST, and writes a
       # security_token OCI profile the Terraform provider then uses. The
-      # Identity Propagation Trust (oidc_trust.tf) maps THIS repo's main
-      # branch to the github-terraform service user by impersonation.
+      # Identity Propagation Trust (created by bootstrap/oidc-trust.sh, admin-run)
+      # maps this repo's tokens to the github-terraform-svc service user.
       #
       # SECURITY NOTE: gtrevorrow/oci-token-exchange-action is a community
       # action (authored by the Oracle A-Team engineer behind the guide),
@@ -67,6 +64,7 @@ jobs:
       # remote state for a plan but cannot write the state lock object.
       - name: Plan
         run: |
+          set -o pipefail
           terraform init -input=false -backend-config="auth=SecurityToken"
           terraform plan -no-color -input=false -lock=false -out=tfplan | tee plan.txt
 
@@ -104,9 +102,6 @@ jobs:
       TF_VAR_oci_auth: "SecurityToken"
       TF_VAR_tenancy_ocid: ${{ secrets.OCI_TENANCY_OCID }}
       TF_VAR_parent_compartment_ocid: ${{ secrets.OCI_TENANCY_OCID }}
-      TF_VAR_identity_domain_ocid: ${{ secrets.OCI_IDENTITY_DOMAIN_OCID }}
-      TF_VAR_github_oidc_client_id: ${{ secrets.OCI_GITHUB_OIDC_CLIENT_ID }}
-      TF_VAR_github_service_user_ocid: ${{ secrets.OCI_GITHUB_SERVICE_USER_OCID }}
     steps:
       - uses: actions/checkout@v4
       - uses: hashicorp/setup-terraform@v3

@@ -41,19 +41,19 @@ variable "kubernetes_version" {
 variable "node_shape" {
   description = "Worker shape. VM.Standard.A1.Flex = Always Free (ARM, capacity-constrained). VM.Standard.E4.Flex = paid x86 (billed against trial credits / pay-as-you-go)."
   type        = string
-  default     = "VM.Standard.A1.Flex"
+  default     = "VM.Standard.E4.Flex" # as-built; A1 was out of capacity in me-abudhabi-1
 }
 
 variable "node_ocpus" {
   description = "OCPUs for the single worker."
   type        = number
-  default     = 2
+  default     = 4
 }
 
 variable "node_memory_gbs" {
   description = "Memory (GB) for the single worker."
   type        = number
-  default     = 12
+  default     = 24
 }
 
 variable "node_image_ocid" {
@@ -72,31 +72,4 @@ variable "ssh_public_key_path" {
   description = "Path to your SSH PUBLIC key for worker break-glass access (public key only — never the private key)."
   type        = string
   default     = "~/.ssh/id_ed25519.pub"
-}
-
-variable "identity_domain_ocid" {
-  description = "OCID of the OCI Identity Domain (the 'Default' domain) that holds the GitHub OIDC trust."
-  type        = string
-}
-
-variable "github_org" {
-  description = "GitHub org/user that owns the repo allowed to use the OIDC trust."
-  type        = string
-  default     = "kazim-glitch"
-}
-
-variable "github_repo_name" {
-  description = "GitHub repo name allowed to use the OIDC trust (scoped to its main branch)."
-  type        = string
-  default     = "blockchain-platform"
-}
-
-variable "github_oidc_client_id" {
-  description = "Client ID of the Confidential Application created manually in the Identity Domain for GitHub OIDC."
-  type        = string
-}
-
-variable "github_service_user_ocid" {
-  description = "OCID of the OCI Service User that GitHub workflows impersonate via the OIDC trust. MUST be a service user (serviceUser=true, non-interactive)."
-  type        = string
 }

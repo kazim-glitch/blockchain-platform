@@ -91,4 +91,10 @@ resource "oci_containerengine_node_pool" "workers" {
   }
 
   ssh_public_key = file(pathexpand(var.ssh_public_key_path))
+
+  # The pool is scaled to 0 in the console when idle (saves trial credit), so
+  # don't let Terraform fight that — size below is only the creation-time value.
+  lifecycle {
+    ignore_changes = [node_config_details[0].size]
+  }
 }
