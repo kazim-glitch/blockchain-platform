@@ -20,9 +20,9 @@ jobs:
       TF_VAR_oci_auth: "SecurityToken"
       TF_VAR_tenancy_ocid: ${{ secrets.OCI_TENANCY_OCID }}
       TF_VAR_parent_compartment_ocid: ${{ secrets.OCI_TENANCY_OCID }}
-      TF_VAR_identity_domain_ocid: ${{ vars.OCI_IDENTITY_DOMAIN_OCID }}
-      TF_VAR_github_oidc_client_id: ${{ vars.OCI_GITHUB_OIDC_CLIENT_ID }}
-      TF_VAR_github_service_user_ocid: ${{ vars.OCI_GITHUB_SERVICE_USER_OCID }}
+      TF_VAR_identity_domain_ocid: ${{ secrets.OCI_IDENTITY_DOMAIN_OCID }}
+      TF_VAR_github_oidc_client_id: ${{ secrets.OCI_GITHUB_OIDC_CLIENT_ID }}
+      TF_VAR_github_service_user_ocid: ${{ secrets.OCI_GITHUB_SERVICE_USER_OCID }}
     steps:
       - uses: actions/checkout@v4
       - uses: hashicorp/setup-terraform@v3
@@ -33,16 +33,6 @@ jobs:
         run: |
           mkdir -p ~/.ssh
           printf '%s\n' "${{ vars.OCI_SSH_PUBLIC_KEY }}" > ~/.ssh/id_ed25519.pub
-
-      # TEMP DEBUG: print the GitHub OIDC token's "sub" claim so the OCI trust
-      # impersonation rule can match it exactly. The sub is a repo identifier,
-      # not a secret. Remove this step once the rule is correct.
-      - name: Debug OIDC subject
-        run: |
-          JWT=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://github.com/${GITHUB_REPOSITORY_OWNER}" | jq -r '.value')
-          echo "payload:"
-          echo "$JWT" | cut -d. -f2 | tr '_-' '/+' | base64 -d 2>/dev/null | jq '{sub, repository, repository_owner, repository_id, repository_owner_id, ref, event_name}'
 
       # ── OIDC auth to OCI (no stored keys) ──────────────────────────────
       # GitHub mints a signed OIDC JWT for this run (id-token: write). The
@@ -114,9 +104,9 @@ jobs:
       TF_VAR_oci_auth: "SecurityToken"
       TF_VAR_tenancy_ocid: ${{ secrets.OCI_TENANCY_OCID }}
       TF_VAR_parent_compartment_ocid: ${{ secrets.OCI_TENANCY_OCID }}
-      TF_VAR_identity_domain_ocid: ${{ vars.OCI_IDENTITY_DOMAIN_OCID }}
-      TF_VAR_github_oidc_client_id: ${{ vars.OCI_GITHUB_OIDC_CLIENT_ID }}
-      TF_VAR_github_service_user_ocid: ${{ vars.OCI_GITHUB_SERVICE_USER_OCID }}
+      TF_VAR_identity_domain_ocid: ${{ secrets.OCI_IDENTITY_DOMAIN_OCID }}
+      TF_VAR_github_oidc_client_id: ${{ secrets.OCI_GITHUB_OIDC_CLIENT_ID }}
+      TF_VAR_github_service_user_ocid: ${{ secrets.OCI_GITHUB_SERVICE_USER_OCID }}
     steps:
       - uses: actions/checkout@v4
       - uses: hashicorp/setup-terraform@v3
